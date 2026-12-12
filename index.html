@@ -32,17 +32,23 @@ button,label{min-height:3.5rem;touch-action:manipulation;user-select:none;-webki
 main{min-height:100dvh;display:flex;flex-direction:column;justify-content:center;padding-block:1rem;width:100%}
 #dial{width:min(15rem,70vw);height:min(15rem,70vw);flex:none}
 #tap{min-height:6rem}
+#q{position:static;opacity:1;width:auto;height:auto;flex:2;min-width:0;font:inherit;padding:.8rem 1rem;border-radius:999px;border:2px solid var(--accent);background:none;color:var(--ink)}
+#key{font-size:1.25rem;font-weight:700;color:var(--ink);min-height:0;margin:.5rem 0 0}
+#info{min-height:0;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
 <main>
 <h1>BPM Finder</h1>
 <div id="dial"><div id="bpm">--</div><div>BPM</div></div>
+<p id="key" aria-live="polite"></p>
 <p id="msg" aria-live="polite">Play a song near your device, then press Listen.</p>
 <div class="row"><button id="mic">Listen</button></div>
 <div class="row"><label>Open song file<input id="file" type="file" accept="audio/*"></label></div>
 <div class="row"><button id="tap">Tap the beat</button></div>
 <div class="row"><button id="half" disabled>Half</button><button id="dbl" disabled>Double</button><button id="reset">Reset</button></div>
+<div class="row"><input id="q" placeholder="Song and artist" aria-label="Song and artist"><button id="find">Look up</button></div>
+<div id="info" aria-live="polite"></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -97,6 +103,7 @@ async function analyze(blob){
     const audio=await ctx.decodeAudioData(await blob.arrayBuffer());
     if(mine!==run)return;
     show(detect(audio));
+    $('key').textContent=findKey(audio);
     say('Got it. If it feels twice too fast or slow, press Half or Double.');
   }catch(err){
     if(mine!==run)return;
@@ -126,7 +133,7 @@ $('mic').onclick=async()=>{
   }
   $('mic').disabled=false;
 };
-$('file').onchange=e=>{const f=e.target.files[0];if(f)analyze(f);e.target.value=''};
+$('file').onchange=e=>{const f=e.target.files[0];if(f){$('key').textContent='';$('info').textContent='';$('q').value=f.name.replace(/\.\w+$/,'').replace(/_/g,' ');analyze(f)}e.target.value=''};
 $('tap').onclick=e=>{
   const now=e.timeStamp;
   if(taps.length&&now-taps[taps.length-1]>2000)taps=[];
@@ -137,11 +144,62 @@ $('tap').onclick=e=>{
 $('reset').onclick=()=>{
   run++;clearInterval(timer);
   if(rec){rec.onstop=null;rec.stream.getTracks().forEach(t=>t.stop());rec=null}
-  value=0;taps=[];
+  value=0;taps=[];$('key').textContent=$('info').textContent=$('q').value='';
   $('mic').textContent='Listen';$('bpm').textContent='--';
   $('dial').classList.remove('on');
   $('half').disabled=$('dbl').disabled=true;
   say('Play a song near your device, then press Listen.');
+};
+function fft(re,im){
+  const n=re.length;
+  for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j|=b;if(i<j){[re[i],re[j]]=[re[j],re[i]]}}
+  for(let l=2;l<=n;l*=2){const a=-2*Math.PI/l;
+    for(let k=0;k<l/2;k++){const c=Math.cos(a*k),d=Math.sin(a*k);
+      for(let i=k;i<n;i+=l){const m=i+l/2,x=re[m]*c-im[m]*d,y=re[m]*d+im[m]*c;
+        re[m]=re[i]-x;im[m]=im[i]-y;re[i]+=x;im[i]+=y}}}
+}
+function findKey(buf){
+  const a=buf.getChannelData(0),sr=buf.sampleRate,n=8192,c=Array(12).fill(0);
+  const len=Math.min(a.length,sr*60),start=Math.floor((a.length-len)/2);
+  for(let s=start;s+n<=start+len;s+=n){
+    const re=new Float64Array(n),im=new Float64Array(n);
+    for(let i=0;i<n;i++)re[i]=a[s+i]*(.5-.5*Math.cos(2*Math.PI*i/n));
+    fft(re,im);
+    for(let k=Math.ceil(65*n/sr);k<2000*n/sr;k++){
+      const p=Math.round(12*Math.log2(k*sr/n/440)+69)%12;
+      c[p]+=Math.sqrt(Math.hypot(re[k],im[k]));
+    }
+  }
+  const major=[6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88];
+  const minor=[6.33,2.68,3.52,5.38,2.6,3.53,2.54,4.75,3.98,2.69,3.34,3.17];
+  const corr=(x,y)=>{const mx=x.reduce((p,q)=>p+q)/12,my=y.reduce((p,q)=>p+q)/12;let t=0,u=0,v=0;
+    for(let i=0;i<12;i++){const d=x[i]-mx,f=y[i]-my;t+=d*f;u+=d*d;v+=f*f}return t/Math.sqrt(u*v||1)};
+  const names=['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'];
+  const all=[];
+  for(let r=0;r<12;r++){const x=c.map((_,i)=>c[(i+r)%12]);
+    all.push([corr(x,major),names[r]+' major'],[corr(x,minor),names[r]+' minor'])}
+  all.sort((p,q)=>q[0]-p[0]);
+  return 'Key: '+all[0][1]+' (or possibly '+all[1][1]+')';
+}
+$('find').onclick=async()=>{
+  const q=$('q').value.replace(/[^\p{L}\p{N}' ]/gu,' ').trim(),out=$('info'),mine=run;
+  if(!q){out.textContent='Type a song name and artist first.';return}
+  out.textContent='Looking up…';
+  try{
+    const res=await fetch('https://musicbrainz.org/ws/2/recording?fmt=json&limit=3&query='+encodeURIComponent(q));
+    if(!res.ok)throw Error();
+    const list=(await res.json()).recordings;
+    if(mine!==run)return;
+    out.textContent=list.length?'Closest matches from MusicBrainz:':'No matches. Try the song title and artist.';
+    for(const r of list){
+      const p=document.createElement('p'),ms=r.length;
+      p.textContent=[r.title+' by '+(r['artist-credit']||[]).map(x=>x.name).join(', '),
+        r.releases&&r.releases[0]&&'Appears on '+r.releases[0].title,
+        r['first-release-date']&&'First released '+r['first-release-date'].slice(0,4),
+        ms&&'Length '+Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')].filter(Boolean).join('. ');
+      out.append(p);
+    }
+  }catch(e){out.textContent='Couldn’t reach MusicBrainz. Check your connection and try again.'}
 };
 $('half').onclick=()=>show(value/2);
 $('dbl').onclick=()=>show(value*2);
