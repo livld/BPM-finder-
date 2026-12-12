@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BPM Finder</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#4a3fd1">
+<meta name="claude:search" content="A tempo detector that finds the beats per minute of a song. Listen through the microphone, open an audio file, or tap along, and a pulsing dial shows the BPM. Also called a beat counter or tap tempo tool.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#eef0fb;--ink:#1c1b45;--soft:#565680;--accent:#4a3fd1;--on:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15142e;--ink:#eeecff;--soft:#aaa8d0;--accent:#a79dff;--on:#15142e;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#15142e;--ink:#eeecff;--soft:#aaa8d0;--accent:#a79dff;--on:#15142e;color-scheme:dark}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:26rem;margin:auto;padding:2rem 1.25rem;text-align:center}
+h1{font-size:1.25rem;margin:0 0 1.5rem}
+#dial{width:15rem;height:15rem;margin:auto;border-radius:50%;border:6px solid var(--accent);display:flex;flex-direction:column;justify-content:center}
+#bpm{font-size:4rem;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+#dial.on{animation:beat var(--t) ease-out infinite}
+@keyframes beat{0%{transform:scale(1.05);border-width:14px}40%,100%{transform:scale(1);border-width:6px}}
+@media(prefers-reduced-motion:reduce){#dial.on{animation:none}}
+.row{display:flex;gap:.5rem;justify-content:center;margin-top:.75rem}
+button,label{font:600 1rem system-ui,sans-serif;padding:.8rem 1rem;border-radius:999px;border:2px solid var(--accent);background:none;color:var(--ink);cursor:pointer;flex:1}
+#mic{background:var(--accent);color:var(--on)}
+button:disabled{opacity:.4}
+input{position:absolute;opacity:0;width:1px;height:1px}
+button:focus-visible,label:focus-within{outline:3px solid var(--ink);outline-offset:2px}
+p{color:var(--soft);min-height:3em}
+button,label{min-height:3.5rem;touch-action:manipulation;user-select:none;-webkit-user-select:none;display:flex;align-items:center;justify-content:center}
+main{min-height:100dvh;display:flex;flex-direction:column;justify-content:center;padding-block:1rem;width:100%}
+#dial{width:min(15rem,70vw);height:min(15rem,70vw);flex:none}
+#tap{min-height:6rem}
+</style>
+</head>
+<body>
+<main>
+<h1>BPM Finder</h1>
+<div id="dial"><div id="bpm">--</div><div>BPM</div></div>
+<p id="msg" aria-live="polite">Play a song near your device, then press Listen.</p>
+<div class="row"><button id="mic">Listen</button></div>
+<div class="row"><label>Open song file<input id="file" type="file" accept="audio/*"></label></div>
+<div class="row"><button id="tap">Tap the beat</button></div>
+<div class="row"><button id="half" disabled>Half</button><button id="dbl" disabled>Double</button><button id="reset">Reset</button></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let value=0,taps=[],rec=null,timer,run=0;
+const say=t=>$('msg').textContent=t;
+function show(v){
+  value=v;$('bpm').textContent=v.toFixed(1);
+  $('dial').style.setProperty('--t',60/v+'s');$('dial').classList.add('on');
+  $('half').disabled=$('dbl').disabled=false;
+}
+function detect(buf){
+  const a=buf.getChannelData(0),sr=buf.sampleRate,hop=256,rate=sr/hop;
+  // use up to 60 s from the middle of the track
+  const len=Math.min(a.length,sr*60),start=Math.floor((a.length-len)/2);
+  const env=[];let pl=0,ph=0;
+  for(let i=start;i+hop<=start+len;i+=hop){
+    let l=0,h=0;
+    for(let j=i+1;j<i+hop;j++){l+=a[j]*a[j];const d=a[j]-a[j-1];h+=d*d}
+    l=Math.log1p(1000*l);h=Math.log1p(1000*h);
+    env.push(Math.max(0,l-pl)+Math.max(0,h-ph));pl=l;ph=h;
+  }
+  env[0]=0;
+  if(env.length<rate*5)throw Error('short');
+  const mean=env.reduce((s,x)=>s+x,0)/env.length;
+  if(mean<.005)throw Error('quiet');
+  const e=env.map(x=>x-mean);
+  const ac=lag=>{let s=0;for(let i=lag;i<e.length;i++)s+=e[i]*e[i-lag];return s/(e.length-lag)};
+  let best=0,score=-Infinity;
+  for(let bpm=60;bpm<=200;bpm+=.5){
+    const lag=60*rate/bpm;
+    const at=x=>{const n=Math.floor(x),f=x-n;return ac(n)*(1-f)+ac(n+1)*f};
+    const w=Math.exp(-.5*(Math.log2(bpm/120)/.9)**2);
+    const s=(at(lag)+.5*at(2*lag)+.25*at(4*lag))*w;
+    if(s>score){score=s;best=bpm}
+  }
+  // refine: measure the spacing across many beats, so a timing error gets divided down
+  let lag=60*rate/best;
+  for(let k=1;k<=64&&k*lag<e.length/2;k*=2){
+    const mid=Math.round(k*lag);let p=mid,top=-Infinity;
+    for(let x=mid-4;x<=mid+4;x++){const v=ac(x);if(v>top){top=v;p=x}}
+    const l=ac(p-1),r=ac(p+1),d=l-2*top+r;
+    if(d>=0||l>top||r>top)break;
+    lag=(p+.5*(l-r)/d)/k;
+  }
+  return 60*rate/lag;
+}
+async function analyze(blob){
+  const mine=++run;
+  say('Working out the tempo…');
+  const ctx=new (window.AudioContext||window.webkitAudioContext)();
+  try{
+    const audio=await ctx.decodeAudioData(await blob.arrayBuffer());
+    if(mine!==run)return;
+    show(detect(audio));
+    say('Got it. If it feels twice too fast or slow, press Half or Double.');
+  }catch(err){
+    if(mine!==run)return;
+    say(err.message==='quiet'?'That was too quiet. Turn the music up and try again.':
+        err.message==='short'?'I need at least 5 seconds of audio.':
+        'That audio couldn’t be read. Try an MP3 or WAV file.');
+  }finally{ctx.close()}
+}
+$('mic').onclick=async()=>{
+  if(rec){rec.stop();return}
+  $('mic').disabled=true;
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    const chunks=[];rec=new MediaRecorder(stream);
+    rec.ondataavailable=e=>chunks.push(e.data);
+    rec.onstop=()=>{
+      clearInterval(timer);stream.getTracks().forEach(t=>t.stop());
+      rec=null;$('mic').textContent='Listen';
+      analyze(new Blob(chunks,{type:chunks[0]&&chunks[0].type}));
+    };
+    rec.start();$('mic').textContent='Stop';
+    let left=30;say('Listening… '+left+' seconds');
+    timer=setInterval(()=>{if(--left<=0)rec.stop();else say('Listening… '+left+' seconds')},1000);
+  }catch(err){
+    rec=null;
+    say('The microphone isn’t available here. Open a song file or tap the beat instead.');
+  }
+  $('mic').disabled=false;
+};
+$('file').onchange=e=>{const f=e.target.files[0];if(f)analyze(f);e.target.value=''};
+$('tap').onclick=e=>{
+  const now=e.timeStamp;
+  if(taps.length&&now-taps[taps.length-1]>2000)taps=[];
+  taps.push(now);taps=taps.slice(-12);
+  if(taps.length<4){say('Keep tapping…');return}
+  show(60000*(taps.length-1)/(now-taps[0]));say('Tempo from your taps.');
+};
+$('reset').onclick=()=>{
+  run++;clearInterval(timer);
+  if(rec){rec.onstop=null;rec.stream.getTracks().forEach(t=>t.stop());rec=null}
+  value=0;taps=[];
+  $('mic').textContent='Listen';$('bpm').textContent='--';
+  $('dial').classList.remove('on');
+  $('half').disabled=$('dbl').disabled=true;
+  say('Play a song near your device, then press Listen.');
+};
+$('half').onclick=()=>show(value/2);
+$('dbl').onclick=()=>show(value*2);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
