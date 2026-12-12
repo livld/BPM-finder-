@@ -7,7 +7,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="theme-color" content="#4a3fd1">
-<meta name="claude:search" content="A tempo detector that finds the beats per minute of a song. Listen through the microphone, open an audio file, or tap along, and a pulsing dial shows the BPM. Also called a beat counter or tap tempo tool.">
+<meta name="claude:search" content="A tempo detector that finds the beats per minute of a song. Listen through the microphone or tap along, and a pulsing dial shows the BPM. Also called a beat counter or tap tempo tool.">
 <style>
 :root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#eef0fb;--ink:#1c1b45;--soft:#565680;--accent:#4a3fd1;--on:#fff;color-scheme:light}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15142e;--ink:#eeecff;--soft:#aaa8d0;--accent:#a79dff;--on:#15142e;color-scheme:dark}}
@@ -32,9 +32,7 @@ button,label{min-height:3.5rem;touch-action:manipulation;user-select:none;-webki
 main{min-height:100dvh;display:flex;flex-direction:column;justify-content:center;padding-block:1rem;width:100%}
 #dial{width:min(15rem,70vw);height:min(15rem,70vw);flex:none}
 #tap{min-height:6rem}
-#q{position:static;opacity:1;width:auto;height:auto;flex:2;min-width:0;font:inherit;padding:.8rem 1rem;border-radius:999px;border:2px solid var(--accent);background:none;color:var(--ink)}
 #key{font-size:1.25rem;font-weight:700;color:var(--ink);min-height:0;margin:.5rem 0 0}
-#info{min-height:0;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -44,11 +42,8 @@ main{min-height:100dvh;display:flex;flex-direction:column;justify-content:center
 <p id="key" aria-live="polite"></p>
 <p id="msg" aria-live="polite">Play a song near your device, then press Listen.</p>
 <div class="row"><button id="mic">Listen</button></div>
-<div class="row"><label>Open song file<input id="file" type="file" accept="audio/*"></label></div>
 <div class="row"><button id="tap">Tap the beat</button></div>
 <div class="row"><button id="half" disabled>Half</button><button id="dbl" disabled>Double</button><button id="reset">Reset</button></div>
-<div class="row"><input id="q" placeholder="Song and artist" aria-label="Song and artist"><button id="find">Look up</button></div>
-<div id="info" aria-live="polite"></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -109,7 +104,7 @@ async function analyze(blob){
     if(mine!==run)return;
     say(err.message==='quiet'?'That was too quiet. Turn the music up and try again.':
         err.message==='short'?'I need at least 5 seconds of audio.':
-        'That audio couldn’t be read. Try an MP3 or WAV file.');
+        'That recording couldn’t be read. Try listening again.');
   }finally{ctx.close()}
 }
 $('mic').onclick=async()=>{
@@ -117,6 +112,7 @@ $('mic').onclick=async()=>{
   $('mic').disabled=true;
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    $('key').textContent='';
     const chunks=[];rec=new MediaRecorder(stream);
     rec.ondataavailable=e=>chunks.push(e.data);
     rec.onstop=()=>{
@@ -129,11 +125,10 @@ $('mic').onclick=async()=>{
     timer=setInterval(()=>{if(--left<=0)rec.stop();else say('Listening… '+left+' seconds')},1000);
   }catch(err){
     rec=null;
-    say('The microphone isn’t available here. Open a song file or tap the beat instead.');
+    say('The microphone isn’t available here. Tap the beat instead.');
   }
   $('mic').disabled=false;
 };
-$('file').onchange=e=>{const f=e.target.files[0];if(f){$('key').textContent='';$('info').textContent='';$('q').value=f.name.replace(/\.\w+$/,'').replace(/_/g,' ');analyze(f)}e.target.value=''};
 $('tap').onclick=e=>{
   const now=e.timeStamp;
   if(taps.length&&now-taps[taps.length-1]>2000)taps=[];
@@ -144,7 +139,7 @@ $('tap').onclick=e=>{
 $('reset').onclick=()=>{
   run++;clearInterval(timer);
   if(rec){rec.onstop=null;rec.stream.getTracks().forEach(t=>t.stop());rec=null}
-  value=0;taps=[];$('key').textContent=$('info').textContent=$('q').value='';
+  value=0;taps=[];$('key').textContent='';
   $('mic').textContent='Listen';$('bpm').textContent='--';
   $('dial').classList.remove('on');
   $('half').disabled=$('dbl').disabled=true;
@@ -181,26 +176,6 @@ function findKey(buf){
   all.sort((p,q)=>q[0]-p[0]);
   return 'Key: '+all[0][1]+' (or possibly '+all[1][1]+')';
 }
-$('find').onclick=async()=>{
-  const q=$('q').value.replace(/[^\p{L}\p{N}' ]/gu,' ').trim(),out=$('info'),mine=run;
-  if(!q){out.textContent='Type a song name and artist first.';return}
-  out.textContent='Looking up…';
-  try{
-    const res=await fetch('https://musicbrainz.org/ws/2/recording?fmt=json&limit=3&query='+encodeURIComponent(q));
-    if(!res.ok)throw Error();
-    const list=(await res.json()).recordings;
-    if(mine!==run)return;
-    out.textContent=list.length?'Closest matches from MusicBrainz:':'No matches. Try the song title and artist.';
-    for(const r of list){
-      const p=document.createElement('p'),ms=r.length;
-      p.textContent=[r.title+' by '+(r['artist-credit']||[]).map(x=>x.name).join(', '),
-        r.releases&&r.releases[0]&&'Appears on '+r.releases[0].title,
-        r['first-release-date']&&'First released '+r['first-release-date'].slice(0,4),
-        ms&&'Length '+Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')].filter(Boolean).join('. ');
-      out.append(p);
-    }
-  }catch(e){out.textContent='Couldn’t reach MusicBrainz. Check your connection and try again.'}
-};
 $('half').onclick=()=>show(value/2);
 $('dbl').onclick=()=>show(value*2);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
